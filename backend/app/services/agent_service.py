@@ -170,6 +170,7 @@ async def stream_agent(
                             }
                     except Exception:
                         logger.exception("解析 propose_lab_reservation 结果失败")
+            elif kind == "on_chat_model_stream":
                 # 只收 agent 节点的字；其它内部节点的噪声丢掉
                 meta = event.get("metadata") or {}
                 if meta.get("langgraph_node") not in (None, "agent"):
