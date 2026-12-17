@@ -50,6 +50,15 @@
               <div v-for="(step, i) in item.steps" :key="i">· {{ step }}</div>
             </div>
             <div v-html="parseMarkdown(item.content)"></div>
+            <!-- 方案 B：Agent 锁定实验室后，气泡里出现「选择日期与时间」按钮 -->
+            <div v-if="item.role === 'assistant' && item.proposal" style="margin-top: 10px">
+              <el-button type="primary" size="small" @click="openReserve(item.proposal)">
+                选择日期与时间
+              </el-button>
+              <div style="margin-top: 6px; font-size: 12px; color: #909399">
+                目标实验室：{{ item.proposal.labName }}（{{ item.proposal.openTime }}–{{ item.proposal.closeTime }}）
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -66,6 +75,14 @@
         <el-button type="primary" @click="handleSend" :loading="loading">发送</el-button>
       </div>
     </el-card>
+
+    <!-- 复用现有预约弹窗：日期由日历控件产生，提交走 REST 接口，不经模型 -->
+    <ReserveDialog
+      v-model:visible="reserveVisible"
+      :lab-id="reserveProposal?.labId"
+      :lab-name="reserveProposal?.labName"
+      @submitted="onReserved"
+    />
   </div>
 </template>
 
@@ -75,6 +92,7 @@ import { ref, reactive, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify' // 过滤危险的 HTML，防止 XSS 攻击
+import ReserveDialog from '@/components/ReserveDialog.vue'
 
 const messages = ref([
   {
@@ -86,12 +104,33 @@ const messages = ref([
 const input = ref('')
 const loading = ref(false)
 const listRef = ref()
+const reserveVisible = ref(false)
+const reserveProposal = ref(null)
 
 const scrollToBottom = () => {
   nextTick(() => {
     const elem = listRef.value
     if (elem) elem.scrollTop = elem.scrollHeight
   })
+}
+
+const openReserve = (proposal) => {
+  reserveProposal.value = proposal
+  reserveVisible.value = true
+}
+
+// 预约弹窗提交成功：在对话里追加「已选」和「已提交」两条，闭环可见
+const onReserved = (payload) => {
+  messages.value.push({
+    role: 'user',
+    content: `就这个时间：${payload.labName} ${payload.date} ${payload.startTime}–${payload.endTime}`
+  })
+  messages.value.push({
+    role: 'assistant',
+    content: `已为你预约 **${payload.labName} · ${payload.date} ${payload.startTime}–${payload.endTime}**，预约已提交，等待管理员审核。`,
+    steps: ['日期由日历控件选择，未经过模型解析']
+  })
+  scrollToBottom()
 }
 
 const handleSend = async () => {
@@ -108,14 +147,15 @@ const handleSend = async () => {
     role: 'assistant',
     content: '', // 正文：靠 token 一点点拼
     status: '正在思考…', // 当前状态文案
-    steps: [] // 过程流水，不进下次 history
+    steps: [], // 过程流水，不进下次 history
+    proposal: null // 方案 B：Agent 锁定实验室后填入，渲染「选择日期与时间」按钮
   })
   messages.value.push(assistant)
 
   const history = messages.value
     .filter((item) => item.role === 'user' || item.role === 'assistant')
     .slice(0, -1) // 去掉刚插入的空助手，避免把空 content 送回去
-    // 只保留 role/content；status、steps 丢掉
+    // 只保留 role/content；status、steps、proposal 丢掉
     .map(({ role, content }) => ({ role, content }))
 
   try {
@@ -131,6 +171,15 @@ const handleSend = async () => {
         const label = evt.label || evt.name || '工具'
         assistant.status = `${label}完成`
         assistant.steps.push(`完成：${label}`)
+      } else if (evt.type === 'ask_date') {
+        // 方案 B：Agent 已锁定实验室，展示日历按钮（日期不由模型产生）
+        assistant.status = ''
+        assistant.proposal = {
+          labId: evt.lab_id,
+          labName: evt.lab_name,
+          openTime: evt.open_time,
+          closeTime: evt.close_time
+        }
       } else if (evt.type === 'token') {
         assistant.content += evt.content || '' // 打字机：追加，不是覆盖
         assistant.status = '' // 开始出字后清掉「正在…」，避免叠在一起

@@ -5,9 +5,8 @@ from langchain_core.tools import tool
 from sqlalchemy.orm import Session
 
 from app.common.exceptions import BusinessException
-from app.models.reservation import Reservation
 from app.models.user import User
-from app.services import equipment_service, kb_service, lab_service, reservation_service
+from app.services import equipment_service, kb_service, lab_service
 
 
 def build_tools(db: Session, current_user: User):
@@ -70,6 +69,9 @@ def build_tools(db: Session, current_user: User):
         except Exception as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
+    # 方案 B：原「直接写库」工具保留作对照，但不再注册给 Agent。
+    # 原因：让模型传日期/时段会重演「23日被脑补成 2023 年」「复述与落库不一致」的问题。
+    # 现在预约日期由前端日历控件产生，走 REST 接口 /api/reservation 落库。
     @tool
     def create_lab_reservation(
         lab_id: int,
@@ -79,26 +81,26 @@ def build_tools(db: Session, current_user: User):
         equipment_id: int | None = None,
         remark: str | None = None,
     ) -> str:
-        """创建预约单预约实验室或设备"""
+        """[已停用，仅对照] 直接创建预约单——方案B改由前端日历提交，勿在Agent中调用"""
+        return json.dumps(
+            {"ok": False, "error": "该工具已停用，请引导用户在页面日历中选择日期并提交"},
+            ensure_ascii=False,
+        )
+
+    @tool
+    def propose_lab_reservation(lab_id: int) -> str:
+        """当用户想预约某个实验室时调用：只查询并锁定要预约的实验室信息，不实际写库。
+        日期与时段由用户在页面日历中选择。"""
         try:
-            data = Reservation(
-                lab_id=lab_id,
-                equipment_id=equipment_id,
-                date=date,
-                start_time=start_time,
-                end_time=end_time,
-                remark=remark,
-            )
-            reservation_service.create_reservation(db, current_user, data)
+            lab = lab_service.get_lab(db, lab_id)
             return json.dumps(
                 {
                     "ok": True,
-                    "message": "预约已提交，请等待管理员审核",
-                    "lab_id": lab_id,
-                    "equipment_id": equipment_id,
-                    "date": date,
-                    "start_time": start_time,
-                    "end_time": end_time,
+                    "lab_id": lab.id,
+                    "lab_name": lab.name,
+                    "open_time": lab.open_time,
+                    "close_time": lab.close_time,
+                    "need_date": True,
                 },
                 ensure_ascii=False,
             )
@@ -117,6 +119,6 @@ def build_tools(db: Session, current_user: User):
         search_lab_docs,
         list_open_labs,
         list_lab_equipments,
-        create_lab_reservation,
+        propose_lab_reservation,
         get_today,
     ]

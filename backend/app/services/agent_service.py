@@ -1,3 +1,4 @@
+import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
@@ -19,21 +20,22 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = """你是智能实验室预约系统的 Agent，回答要简洁。
 你可以：
 1. 使用 search_lab_docs 查询实验室的规则、安全、开放时间等问题
-2. 使用 list_open_labs / list_lab_equipments  查询真实的实验室和设备
-3. 再用户进行了预约确认后，使用 create_lab_reservation 来进行真实的预约落库
-4. 使用 get_today 来进行日期的换算
+2. 使用 list_open_labs / list_lab_equipments 查询真实的实验室和设备
+3. 用户想预约时，调用 propose_lab_reservation 锁定实验室；页面会弹出日历让用户自己选日期和时段
+4. 使用 get_today 回答「今天/明天」等日期问题
 
-## 必须遵守
-当用户提到了 今天、明天、后天 等日期相关的问题，请先调用 get_today 来获取日期，**不要直接返回 我需要确定明天的具体日期**。
+## 预约规则（重要）
+- 你不能、也不要自己指定预约的日期和时段。日期和时段由页面上的日历控件产生，不由你生成。
+- 用户说「帮我预约X实验室」时：先用 list_open_labs 找到 lab_id，再调用 propose_lab_reservation(lab_id)。
+- 调用 propose_lab_reservation 后，只需告诉用户「请在下方选择日期和时段即可提交」，不要再反问日期、不要再复述具体日期时间。
+- 不要调用任何写库工具；真正的预约提交由页面上的日历表单完成。
+- 如果 propose_lab_reservation 返回失败，如实告诉用户没有找到该实验室。
 
-在提交预约之前必须向用户复述：实验室ID与名称（或设备ID和名称）、日期、开始时间、结束时间。并得到用户确认再进行实际操作。
-用户没说【确认】【确认预约】【就这样预约】等确定性回复之前，不要调用 create_lab_reservation。
-工作流的确认环节里如果缺少了 lab_id，请先 list_open_labs 查到了 lab_id 再创建，不要瞎写。
-工作流的确认环节里如果缺少了 equipment_id，请先 list_lab_equipments 查到了 equipment_id 再创建，不要瞎写。
-
-预约成功后状态是待审核，必须管理员确认后实验室（或设备）才能使用。
-不要瞎编数据库里没有的实验室或者设备信息。
-如果是问开放时间或者实验室规则，优先调用 search_lab_docs，不要凭空回复。
+## 其他规则
+- 用户问「今天/明天/后天」时才调用 get_today。
+- 预约成功后状态是待审核，必须管理员确认后才能使用。
+- 不要瞎编数据库里没有的实验室或者设备信息。
+- 如果是问开放时间或者实验室规则，优先调用 search_lab_docs，不要凭空回复。
 """
 
 # 工具英文名 → 页面上给人看的中文过程文案
@@ -41,6 +43,7 @@ TOOL_LABELS = {
     "search_lab_docs": "检索实验室知识库",
     "list_open_labs": "查询开放实验室",
     "list_lab_equipments": "查询实验室设备",
+    "propose_lab_reservation": "锁定预约实验室",
     "create_lab_reservation": "提交预约",
     "get_today": "获取今天日期",
 }
@@ -143,16 +146,30 @@ async def stream_agent(
                 }
             elif kind == "on_tool_end":
                 name = event.get("name") or ""
+                raw_output = (event.get("data") or {}).get("output")
                 yield {
                     "type": "tool_end",
                     "name": name,
                     "label": TOOL_LABELS.get(name, name),
                     # 只给预览；完整结果仍在图内部 messages 里给模型用
-                    "preview": _tool_output_preview(
-                        (event.get("data") or {}).get("output")
-                    ),
+                    "preview": _tool_output_preview(raw_output),
                 }
-            elif kind == "on_chat_model_stream":
+                # 方案 B：Agent 锁定实验室后，推一条 ask_date 让前端弹日历。
+                # 日期/时段不经过模型，由日历控件产生后走 REST 接口落库。
+                if name == "propose_lab_reservation":
+                    try:
+                        text = raw_output.content if isinstance(raw_output, ToolMessage) else str(raw_output)
+                        payload = json.loads(text)
+                        if payload.get("ok"):
+                            yield {
+                                "type": "ask_date",
+                                "lab_id": payload.get("lab_id"),
+                                "lab_name": payload.get("lab_name"),
+                                "open_time": payload.get("open_time"),
+                                "close_time": payload.get("close_time"),
+                            }
+                    except Exception:
+                        logger.exception("解析 propose_lab_reservation 结果失败")
                 # 只收 agent 节点的字；其它内部节点的噪声丢掉
                 meta = event.get("metadata") or {}
                 if meta.get("langgraph_node") not in (None, "agent"):

@@ -72,7 +72,7 @@ const props = defineProps({
   equipmentName: String
 })
 const submitting = ref(false)
-const emit = defineEmits(['update:visible'])
+const emit = defineEmits(['update:visible', 'submitted'])
 const formRef = ref()
 const form = reactive({
   date: '',
@@ -102,6 +102,13 @@ const handleSubmit = async () => {
 
     if (res.code === 200) {
       ElMessage.success('预约已提交，请等待审核')
+      emit('submitted', {
+        labId: props.labId,
+        labName: props.labName,
+        date: form.date,
+        startTime: form.startTime,
+        endTime: form.endTime
+      })
       emit('update:visible', false)
     }
   } finally {
