@@ -166,4 +166,14 @@ LLM_MODEL=glm-4-flash
 - 接口冒烟：登录 student/123456 正常；`GET /api/lab/list?status=1` 返回 8 间；未登录调 `/api/ai/chat/stream` 返回 401；登录后无 Key 返回 `data: {"type":"error","message":"未获取到大模型的API Key"}` 且 `content-type: text/event-stream`（前端可正确解析）。
 - 服务启动预热约 21 秒（模型加载在 lifespan 阶段，用 `asyncio.to_thread` 不阻塞事件循环），符合笔记「把首次开销付在启动阶段」的设计。
 - 前端 `npm run build` 通过（AIChat 分块 95KB 含 SSE 流式逻辑，Home 收官首页已打包）。
-- **端到端真实对话已跑通**（2026-12-17）：本机用智谱免费模型 `glm-4-flash`（`LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4`）。实测「现在有哪些开放的实验室？」：SSE 依次返回 `status → tool_start(list_open_labs) → tool_end(查到 8 间) → token 逐字输出`，工具查库与打字机效果均正常。启动需带 `HF_ENDPOINT`/`HF_HUB_OFFLINE`。完整预约确认落库链路可在页面上继续验证。
+- **端到端真实对话已跑通**（2026-12-17）：本机用智谱免费模型 `glm-4-flash`（`LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4`）。实测「现在有哪些开放的实验室？」：SSE 依次返回 `status → tool_start(list_open_labs) → tool_end(查到 8 间) → token 逐字输出`，工具查库与打字机效果均正常。启动需带 `HF_ENDPOINT`/`HF_HUB_OFFLINE`。
+
+### 方案 B：预约日期改由日历控件产生（2026-12-17，替代课程第 25 节的「模型定日期 + 对话确认」）
+
+课程原做法让 Agent 自己生成日期并靠提示词确认，实测暴露两个问题：用户说「23日」被 `glm-4-flash` 脑补成 `2023-12-23`；复述的日期与实际传给工具的参数不一致，反复预约失败。方案 B 把日期从模型手里彻底拿走：
+
+- **后端**：`agent_tools.build_tools` 不再注册 `create_lab_reservation`（直接写库）工具，改注册 `propose_lab_reservation(lab_id)`——只查库锁定实验室并返回结构化信息；原写库工具代码保留作对照但已停用。`SYSTEM_PROMPT` 明确要求「不自己指定日期时段、只引导用户在日历选」。`stream_agent` 在 `on_tool_end` 检测到 `propose_lab_reservation` 成功时，额外推一条 `ask_date {lab_id, lab_name, open_time, close_time}` SSE 事件。
+- **前端**：`AIChat.vue` 收到 `ask_date` 后，在助手气泡里渲染「选择日期与时间」按钮，点击复用现有 `ReserveDialog`（预填实验室名）；`ReserveDialog` 提交成功 `emit('submitted', payload)`，`AIChat` 追加「已选时间」+「已提交待审核」两条消息形成闭环。日期由 `el-date-picker` 控件产出，走 `POST /api/reservation` 落库，**全程不进模型上下文**。
+- **验证**：复现原翻车场景「帮我预约23日的软件工程实验室」，SSE 依次返回 `list_open_labs → propose_lab_reservation → ask_date(lab_id=8) → done`，模型未输出任何日期；浏览器实测点按钮弹出日历、输入 `2026-12-25` 提交，预约记录落库为 `2026-12-25 09:00–18:00`，与日历所选完全一致。前端 `npm run build` 通过。
+- **git 备份**：改造前基线 `d6d94ce`，方案 B `222b498`。`.env`（含真实 Key）、`.venv`、`node_modules`、`data/chroma` 均在 `.gitignore` 中，不入库。
+- 交互原型：`D:/WorkBuddyUse/日常提问/output/预约日历方案B_交互原型.html`（静态可点）。
