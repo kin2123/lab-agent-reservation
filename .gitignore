@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+backend/.venv/
+backend/*.db
+backend/*.db-journal
+
+# 敏感配置：真实 Key 绝不入库（只提交 .env.example 模板）
+backend/.env
+
+# 向量库缓存与上传文件（本地生成）
+backend/data/chroma/
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# 前端依赖与构建产物
+frontend/node_modules/
+frontend/dist/
+
+# 编辑器/系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
